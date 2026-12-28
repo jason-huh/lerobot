@@ -16,7 +16,7 @@ import builtins
 import json
 import os
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -38,6 +38,74 @@ if TYPE_CHECKING:
 
 T = TypeVar("T", bound="PreTrainedConfig")
 logger = getLogger(__name__)
+
+# Pre-OpenPI π0 checkpoints, including `lerobot/pi0` (now `lerobot/pi0_old`), store field names
+# that current PI0Config no longer declares. Map the ones with a current counterpart and drop
+# the rest so `from_pretrained` can still parse those configs. A class that still declares the
+# legacy name, such as SmolVLA, is left unchanged.
+_LEGACY_POLICY_FIELD_ALIASES = {
+    "resize_imgs_with_padding": "image_resolution",
+    "num_steps": "num_inference_steps",
+}
+_LEGACY_POLICY_FIELDS_DROPPED = (
+    "adapt_to_pi_aloha",
+    "use_delta_joint_actions_aloha",
+    "proj_width",
+    "use_cache",
+    "attention_implementation",
+    "train_state_proj",
+)
+_LEGACY_POLICY_FIELD_DEFAULTS = {
+    "adapt_to_pi_aloha": False,
+    "use_delta_joint_actions_aloha": False,
+    "proj_width": 1024,
+    "use_cache": True,
+    "attention_implementation": "eager",
+    "train_state_proj": True,
+}
+
+
+def _migrate_legacy_policy_config_fields(config: dict[str, Any], config_cls: type) -> dict[str, Any]:
+    """Rewrite legacy π0 config keys that the target class no longer declares."""
+    field_names = {item.name for item in fields(config_cls)}
+    migrated = dict(config)
+    mapped: list[str] = []
+    dropped: list[str] = []
+    non_default: list[str] = []
+
+    for old_name, new_name in _LEGACY_POLICY_FIELD_ALIASES.items():
+        if old_name not in migrated or old_name in field_names or new_name not in field_names:
+            continue
+        value = migrated.pop(old_name)
+        if new_name in migrated:
+            dropped.append(old_name)
+        else:
+            migrated[new_name] = value
+            mapped.append(f"{old_name}->{new_name}")
+
+    for key in _LEGACY_POLICY_FIELDS_DROPPED:
+        if key not in migrated or key in field_names:
+            continue
+        value = migrated.pop(key)
+        dropped.append(key)
+        if value != _LEGACY_POLICY_FIELD_DEFAULTS[key]:
+            non_default.append(f"{key}={value!r}")
+
+    if mapped or dropped:
+        detail = []
+        if mapped:
+            detail.append("mapped " + ", ".join(mapped))
+        if dropped:
+            detail.append("dropped " + ", ".join(dropped))
+        message = f"Loaded a legacy {config_cls.__name__} and " + "; ".join(detail) + "."
+        if non_default:
+            message += (
+                " These dropped values were not the old defaults and are ignored by the current policy: "
+                + ", ".join(non_default)
+                + "."
+            )
+        logger.warning(message)
+    return migrated
 
 
 @dataclass
@@ -241,6 +309,8 @@ class PreTrainedConfig(draccus.ChoiceRegistry, HubMixin, abc.ABC):
                 f"Policy type '{policy_type}' (from {CONFIG_NAME} of {model_id}) is not registered. "
                 f"Available policy types: {cls.get_known_choices()}"
             ) from e
+
+        config = _migrate_legacy_policy_config_fields(config, config_cls)
 
         with tempfile.NamedTemporaryFile("w+", delete=False, suffix=".json") as f:
             json.dump(config, f)
