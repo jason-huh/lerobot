@@ -312,6 +312,35 @@ def test_data_path_is_formattable(tmp_path):
     assert "chunk" in formatted.lower() or "0" in formatted
 
 
+def test_get_video_file_path_rejects_missing_video_indices(
+    tmp_path, lerobot_dataset_metadata_factory, info_factory
+):
+    """Missing video chunk/file indices raise a clear error instead of a format TypeError.
+
+    Some Hub datasets, including yaak-ai/L2D-v3, store null video indices for a subset of
+    episodes. Formatting those values used to fail with
+    ``TypeError: unsupported format string passed to NoneType.__format__``.
+    """
+    root = tmp_path / "missing_video_idx"
+    info = info_factory(total_episodes=2, total_frames=20, total_tasks=1, use_videos=True)
+    meta = lerobot_dataset_metadata_factory(root=root, info=info)
+    video_key = meta.video_keys[0]
+
+    path = meta.get_video_file_path(0, video_key)
+    assert path == Path(f"videos/{video_key}/chunk-000/file-000.mp4")
+
+    episodes = meta.episodes.to_pandas()
+    episodes.loc[1, f"videos/{video_key}/chunk_index"] = None
+    episodes.loc[1, f"videos/{video_key}/file_index"] = None
+    meta.episodes = meta.episodes.from_pandas(episodes)
+
+    with pytest.raises(ValueError, match=rf"episode 1 is missing videos/{video_key}/chunk_index"):
+        meta.get_video_file_path(1, video_key)
+
+    # Valid episodes keep resolving after a sibling episode is found to be incomplete.
+    assert meta.get_video_file_path(0, video_key) == Path(f"videos/{video_key}/chunk-000/file-000.mp4")
+
+
 # ── Task management ──────────────────────────────────────────────────
 
 

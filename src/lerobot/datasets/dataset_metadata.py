@@ -18,7 +18,7 @@ import logging
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import packaging.version
@@ -64,6 +64,22 @@ from .video_utils import get_video_info
 logger = logging.getLogger(__name__)
 
 CODEBASE_VERSION = "v3.0"
+
+
+def _require_episode_file_index(value: Any, *, repo_id: str, ep_index: int, field: str) -> int:
+    """Return a usable chunk or file index, or raise if episode metadata left it empty."""
+    if value is None or value is pd.NA or (isinstance(value, float) and np.isnan(value)):
+        raise ValueError(
+            f"Dataset '{repo_id}' episode {ep_index} is missing {field}. "
+            "Episode metadata must name the chunk and file that store this stream."
+        )
+    try:
+        index = int(value)
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"Dataset '{repo_id}' episode {ep_index} has invalid {field}={value!r}.") from err
+    if index < 0:
+        raise ValueError(f"Dataset '{repo_id}' episode {ep_index} has negative {field}={index}.")
+    return index
 
 
 class LeRobotDatasetMetadata:
@@ -347,6 +363,7 @@ class LeRobotDatasetMetadata:
 
         Raises:
             IndexError: If ``ep_index`` is out of range.
+            ValueError: If the episode metadata is missing the data chunk or file index.
         """
         if self.episodes is None:
             self.episodes = load_episodes(self.root)
@@ -355,8 +372,12 @@ class LeRobotDatasetMetadata:
                 f"Episode index {ep_index} out of range. Episodes: {len(self.episodes) if self.episodes else 0}"
             )
         ep = self.episodes[ep_index]
-        chunk_idx = ep["data/chunk_index"]
-        file_idx = ep["data/file_index"]
+        chunk_idx = _require_episode_file_index(
+            ep["data/chunk_index"], repo_id=self.repo_id, ep_index=ep_index, field="data/chunk_index"
+        )
+        file_idx = _require_episode_file_index(
+            ep["data/file_index"], repo_id=self.repo_id, ep_index=ep_index, field="data/file_index"
+        )
         fpath = self.data_path.format(chunk_index=chunk_idx, file_index=file_idx)
         return Path(fpath)
 
@@ -373,7 +394,8 @@ class LeRobotDatasetMetadata:
 
         Raises:
             IndexError: If ``ep_index`` is out of range.
-            ValueError: If the dataset stores no videos (no ``video_path`` template).
+            ValueError: If the dataset stores no videos (no ``video_path`` template),
+                or if the episode metadata is missing the video chunk or file index.
         """
         if self.episodes is None:
             self.episodes = load_episodes(self.root)
@@ -382,8 +404,18 @@ class LeRobotDatasetMetadata:
                 f"Episode index {ep_index} out of range. Episodes: {len(self.episodes) if self.episodes else 0}"
             )
         ep = self.episodes[ep_index]
-        chunk_idx = ep[f"videos/{vid_key}/chunk_index"]
-        file_idx = ep[f"videos/{vid_key}/file_index"]
+        chunk_idx = _require_episode_file_index(
+            ep[f"videos/{vid_key}/chunk_index"],
+            repo_id=self.repo_id,
+            ep_index=ep_index,
+            field=f"videos/{vid_key}/chunk_index",
+        )
+        file_idx = _require_episode_file_index(
+            ep[f"videos/{vid_key}/file_index"],
+            repo_id=self.repo_id,
+            ep_index=ep_index,
+            field=f"videos/{vid_key}/file_index",
+        )
         video_path_template = self.video_path
         if video_path_template is None:
             raise ValueError(f"Dataset '{self.repo_id}' has no video_path template: it stores no videos.")
