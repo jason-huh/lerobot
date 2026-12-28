@@ -244,10 +244,11 @@ feature names. For example, the RoboMME fine-tuning command maps its raw `image`
 
 ### Training Parameters Explained
 
-| Parameter               | Default | Description                                 |
-| ----------------------- | ------- | ------------------------------------------- |
-| `freeze_vision_encoder` | `false` | Do not freeze the vision encoder            |
-| `train_expert_only`     | `false` | Do not freeze the VLM, train all parameters |
+| Parameter               | Default | Description                                                                                                             |
+| ----------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `freeze_vision_encoder` | `false` | Do not freeze the vision encoder                                                                                        |
+| `train_expert_only`     | `false` | Do not freeze the VLM, train all parameters                                                                             |
+| `resize_antialias`      | `false` | Antialias camera downscaling to match OpenPI's PIL resize. Leave `false` for checkpoints already fine-tuned in LeRobot. |
 
 **💡 Tip**: Setting `train_expert_only=true` freezes the VLM and trains only the action expert and projections, allowing finetuning with reduced memory usage.
 

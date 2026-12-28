@@ -138,11 +138,13 @@ def pad_vector(vector: Tensor, new_dim: int, *, truncate: bool = False) -> Tenso
     return new_vector
 
 
-def resize_with_pad_torch(  # see openpi `resize_with_pad_torch` (exact copy)
+def resize_with_pad_torch(  # see openpi `resize_with_pad_torch`
     images: torch.Tensor,
     height: int,
     width: int,
     mode: str = "bilinear",
+    *,
+    antialias: bool = False,
 ) -> torch.Tensor:
     """PyTorch version of resize_with_pad. Resizes an image to a target height and width without distortion
     by padding with black. If the image is float32, it must be in the range [-1, 1].
@@ -150,11 +152,18 @@ def resize_with_pad_torch(  # see openpi `resize_with_pad_torch` (exact copy)
     Padding is centered (openpi convention). For the top-left-padding variant used by
     smolvla/xvla, see :func:`resize_with_pad`.
 
+    ``antialias=False`` (default) matches the historical LeRobot / openpi torch helper and
+    checkpoints fine-tuned in LeRobot. ``antialias=True`` applies PyTorch's antialiased
+    bilinear/bicubic kernel on downscale, which matches openpi's PIL ``resize_with_pad``
+    used to train the base checkpoints. ``antialias`` is ignored for modes other than
+    bilinear and bicubic.
+
     Args:
         images: Tensor of shape [*b, h, w, c] or [*b, c, h, w]
         height: Target height
         width: Target width
         mode: Interpolation mode ('bilinear', 'nearest', etc.)
+        antialias: If True, antialias bilinear/bicubic downscaling.
 
     Returns:
         Resized and padded tensor with same shape format as input
@@ -177,12 +186,17 @@ def resize_with_pad_torch(  # see openpi `resize_with_pad_torch` (exact copy)
     resized_height = int(cur_height / ratio)
     resized_width = int(cur_width / ratio)
 
-    # Resize
+    # Resize. Antialias is only defined for bilinear/bicubic; keep the historical
+    # call signature when the flag is off so existing checkpoints stay bit-identical.
+    interpolate_kwargs: dict[str, bool] = {}
+    if antialias and mode in ("bilinear", "bicubic"):
+        interpolate_kwargs["antialias"] = True
     resized_images = F.interpolate(
         images,
         size=(resized_height, resized_width),
         mode=mode,
         align_corners=False if mode == "bilinear" else None,
+        **interpolate_kwargs,
     )
 
     # Handle dtype-specific clipping
