@@ -24,8 +24,11 @@ behavior change that would silently affect released checkpoints.
 
 import math
 
+import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F  # noqa: N812
+from PIL import Image
 
 from lerobot.policies.common.vla_utils import (
     create_sinusoidal_pos_embedding,
@@ -155,6 +158,94 @@ def test_resize_with_pad_torch_uint8_roundtrip():
     assert out.dtype == torch.uint8 and out.shape == (1, 3, 40, 40)
     with pytest.raises(ValueError, match="Unsupported image dtype"):
         resize_with_pad_torch(torch.rand(1, 3, 8, 8, dtype=torch.float64), 16, 16)
+
+
+def _pil_resize_with_pad(img: np.ndarray, height: int, width: int) -> np.ndarray:
+    """openpi `resize_with_pad`: PIL bilinear on uint8, then centered zero padding."""
+    h, w = img.shape[:2]
+    ratio = max(w / width, h / height)
+    resized_height = int(h / ratio)
+    resized_width = int(w / ratio)
+    canvas = Image.new("RGB", (width, height), 0)
+    resized = Image.fromarray(img).resize((resized_width, resized_height), resample=Image.BILINEAR)
+    pad_top = max(0, int((height - resized_height) / 2))
+    pad_left = max(0, int((width - resized_width) / 2))
+    canvas.paste(resized, (pad_left, pad_top))
+    return np.asarray(canvas)
+
+
+def _make_downscale_frame(height: int = 480, width: int = 640) -> np.ndarray:
+    yy, xx = np.mgrid[0:height, 0:width]
+    frame = np.stack(
+        [
+            (xx * 7 + yy * 3) % 256,
+            (xx * 13) % 256,
+            (yy * 11) % 256,
+        ],
+        axis=-1,
+    ).astype(np.uint8)
+    frame[height // 5 : 4 * height // 5, width // 4 : 3 * width // 4] = 255
+    return frame
+
+
+def test_resize_with_pad_torch_default_matches_historical_interpolate():
+    """Default antialias=False must stay bit-identical to the pre-#5902 kernel."""
+    img = torch.from_numpy(_make_downscale_frame()).float()[None] / 255
+    out = resize_with_pad_torch(img, 224, 224)
+    nchw = img.permute(0, 3, 1, 2)
+    ratio = max(640 / 224, 480 / 224)
+    resized_height, resized_width = int(480 / ratio), int(640 / ratio)
+    historical = F.interpolate(
+        nchw,
+        size=(resized_height, resized_width),
+        mode="bilinear",
+        align_corners=False,
+    ).clamp(0.0, 1.0)
+    pad_h0, remainder_h = divmod(224 - resized_height, 2)
+    pad_w0, remainder_w = divmod(224 - resized_width, 2)
+    historical = F.pad(
+        historical,
+        (pad_w0, pad_w0 + remainder_w, pad_h0, pad_h0 + remainder_h),
+        mode="constant",
+        value=0.0,
+    ).permute(0, 2, 3, 1)
+    torch.testing.assert_close(out, historical, rtol=0, atol=0)
+
+
+def test_resize_with_pad_torch_antialias_matches_pil_bilinear_downscale():
+    frame = _make_downscale_frame()
+    pil = _pil_resize_with_pad(frame, 224, 224).astype(np.float32) / 255
+    tensor = torch.from_numpy(frame.copy()).float()[None] / 255
+
+    current = resize_with_pad_torch(tensor, 224, 224)[0].numpy()
+    antialiased = resize_with_pad_torch(tensor, 224, 224, antialias=True)[0].numpy()
+
+    current_diff = np.abs(current - pil)
+    aa_diff = np.abs(antialiased - pil)
+    # Historical kernel diverges from openpi/PIL at edges (issue #5902).
+    assert current_diff.max() > 0.1
+    # Antialiased torch bilinear matches PIL within one uint8 step.
+    assert aa_diff.max() <= (1.0 / 255.0) + 1e-6
+    assert aa_diff.mean() < current_diff.mean()
+
+
+def test_resize_with_pad_torch_antialias_upsample_matches_default():
+    img = torch.rand(1, 32, 48, 3)
+    default = resize_with_pad_torch(img, 64, 64)
+    antialiased = resize_with_pad_torch(img, 64, 64, antialias=True)
+    # Antialias is a downscale filter; upsample may differ by a few ulps.
+    torch.testing.assert_close(default, antialiased, rtol=0, atol=1e-6)
+
+
+def test_pi_family_configs_keep_historical_resize_antialias_default():
+    from lerobot.policies.pi0.configuration_pi0 import PI0Config
+    from lerobot.policies.pi0_fast.configuration_pi0_fast import PI0FastConfig
+    from lerobot.policies.pi05.configuration_pi05 import PI05Config
+
+    assert PI0Config().image_resize_antialias is False
+    assert PI05Config().image_resize_antialias is False
+    assert PI0FastConfig().image_resize_antialias is False
+    assert PI0Config(image_resize_antialias=True).image_resize_antialias is True
 
 
 def test_resize_with_pad_top_left():

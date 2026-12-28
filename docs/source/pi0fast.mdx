@@ -132,6 +132,7 @@ lerobot-train \
 | `--policy.action_tokenizer_name`       | FAST tokenizer to use                              | `lerobot/fast-action-tokenizer` |
 | `--policy.compile_model=true`          | Enable torch.compile for faster training           | `false`                         |
 | `--policy.optimizer_fused=true`        | Use fused AdamW; ignored on resume                 | `None`                          |
+| `--policy.image_resize_antialias=true` | Antialias camera downscaling to match openpi       | `false`                         |
 
 ## Inference
 

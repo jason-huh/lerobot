@@ -56,6 +56,10 @@ class PI0FastConfig(PreTrainedConfig):
         DEFAULT_IMAGE_SIZE,
         DEFAULT_IMAGE_SIZE,
     )  # see openpi `preprocessing_pytorch.py`
+    # openpi downscales camera frames with PIL bilinear, which antialiases. LeRobot's
+    # historical torch resize does not. Default False preserves checkpoints already
+    # fine-tuned in LeRobot; set True to match openpi / base-checkpoint preprocessing.
+    image_resize_antialias: bool = False
 
     # Add empty images. Used to add empty cameras when no image features are present.
     empty_cameras: int = 0

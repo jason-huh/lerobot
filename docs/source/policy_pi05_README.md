@@ -40,6 +40,7 @@ Joints listed in `relative_exclude_joints` (e.g., gripper) are kept absolute.
 | `use_relative_actions`    | `bool`      | `False`       | Enable relative-action training                                  |
 | `relative_exclude_joints` | `list[str]` | `["gripper"]` | Joint names to keep absolute (matched by substring)              |
 | `action_feature_names`    | `list[str]` | `None`        | Auto-populated from dataset metadata at runtime by `make_policy` |
+| `image_resize_antialias`  | `bool`      | `False`       | Antialias camera downscaling to match openpi's PIL resize        |
 
 ### Training example
 
