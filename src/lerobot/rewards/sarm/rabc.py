@@ -105,13 +105,11 @@ class RABCWeights(SampleWeighter):
             )
 
         # `load_scores` rejects scores whose rows no longer match the dataset's episodes.
-        scores = load_scores(
-            dataset, score_name, columns=["index", "episode_index", signal_name]
-        ).with_format("numpy")
-        # Whole-column reads in NumPy format; converting a column with `np.asarray` iterates in Python.
-        global_indices = scores["index"][:]
-        progress_values = scores[signal_name][:]
-        episode_indices = scores["episode_index"][:]
+        # Read Arrow columns directly. Datasets' NumPy formatter casts floating values to float32.
+        scores = load_scores(dataset, score_name, columns=["index", "episode_index", signal_name]).data
+        global_indices = scores.column("index").to_numpy()
+        progress_values = scores.column(signal_name).to_numpy()
+        episode_indices = scores.column("episode_index").to_numpy()
         if progress_values.dtype.kind not in "iuf":
             raise ValueError(f"RA-BC signal {signal_name!r} must be numeric")
         # NaN marks a missing value, but one infinite value would make every weight NaN.

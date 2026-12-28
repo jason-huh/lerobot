@@ -160,6 +160,26 @@ def test_rabc_rejects_sparse_scores_after_episode_start_moves(tmp_path: Path) ->
         RABCWeights(changed_dataset, "fake", "progress", chunk_size=1)
 
 
+def test_rabc_preserves_float64_progress(tmp_path: Path) -> None:
+    from lerobot.rewards.sarm.rabc import RABCWeights
+
+    dataset = FakeDataset(tmp_path / "dataset", lengths=(3,))
+    score_dataset(
+        dataset,
+        FakeScorer(
+            result=FrameSignals(
+                frame_indices=np.asarray([0, 2], dtype=np.int64),
+                signals={"progress": np.asarray([0.50000001, 0.50000002], dtype=np.float64)},
+            )
+        ),
+    )
+
+    weighter = RABCWeights(dataset, "fake", "progress", chunk_size=1)
+
+    assert weighter.progress_lookup[0] == 0.50000001
+    assert weighter.progress_lookup[2] == 0.50000002
+
+
 def test_rabc_accepts_scores_after_episodes_are_appended(tmp_path: Path) -> None:
     from lerobot.rewards.sarm.rabc import RABCWeights
 
