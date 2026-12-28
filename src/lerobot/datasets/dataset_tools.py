@@ -87,6 +87,16 @@ from .video_utils import (
 logger = logging.getLogger(__name__)
 
 
+def _copy_declared_tool_catalog(src_dataset: LeRobotDataset, dst_meta: LeRobotDatasetMetadata) -> None:
+    """Copy a source dataset's declared tool catalog onto rebuilt metadata.
+
+    Edit operations create fresh ``info.json`` files and previously omitted
+    ``tools``. An undeclared catalog stays ``None`` so readers keep the default
+    fallback instead of writing the fallback schemas into the output.
+    """
+    dst_meta.info.tools = deepcopy(src_dataset.meta.info.tools)
+
+
 def _load_episode_with_stats(src_dataset: LeRobotDataset, episode_idx: int) -> dict:
     """Load a single episode's metadata including stats from parquet file.
 
@@ -1084,6 +1094,7 @@ def _copy_and_reindex_episodes_metadata(
     dst_meta.info.total_frames = total_frames
     dst_meta.info.total_tasks = len(dst_meta.tasks) if dst_meta.tasks is not None else 0
     dst_meta.info.splits = {"train": f"0:{len(episode_mapping)}"}
+    _copy_declared_tool_catalog(src_dataset, dst_meta)
     write_info(dst_meta.info, dst_meta.root)
 
     if not all_stats:
@@ -1312,6 +1323,7 @@ def _copy_episodes_metadata_and_stats(
         if src_dataset.meta.info.splits
         else {"train": f"0:{src_dataset.meta.total_episodes}"}
     )
+    _copy_declared_tool_catalog(src_dataset, dst_meta)
 
     if dst_meta.video_keys and src_dataset.meta.video_keys:
         for key in dst_meta.video_keys:
@@ -2118,6 +2130,7 @@ def convert_image_to_video_dataset(
         new_meta.info.total_frames = sum(ep["length"] for ep in all_episode_metadata.values())
         new_meta.info.total_tasks = dataset.meta.total_tasks
         new_meta.info.splits = {"train": f"0:{len(episode_indices)}"}
+        _copy_declared_tool_catalog(dataset, new_meta)
 
         # Update video info for all image keys (now videos). They are registered as
         # video features above, so update_video_info populates their (still-empty) info.

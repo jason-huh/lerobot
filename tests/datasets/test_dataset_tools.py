@@ -45,6 +45,7 @@ from lerobot.datasets.dataset_tools import (
     split_dataset,
 )
 from lerobot.datasets.io_utils import load_episodes, load_info
+from lerobot.datasets.language import DEFAULT_TOOLS
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from tests.datasets.test_video_encoding import require_h264, require_hevc, require_libsvtav1
 from tests.fixtures.constants import DEFAULT_FPS, DUMMY_DEPTH_FEATURES, DUMMY_DEPTH_KEY, DUMMY_REPO_ID
@@ -1892,3 +1893,113 @@ def test_remove_camera_then_split_dataset(sample_dataset, tmp_path):
             assert not any(column.startswith(f"stats/{camera}/") for column in pq.read_schema(path).names)
     assert camera in sample_dataset.meta.features
     assert camera in sample_dataset.meta.stats
+
+
+_CUSTOM_TOOL_CATALOG = [
+    {
+        "type": "function",
+        "function": {
+            "name": "grasp",
+            "parameters": {
+                "type": "object",
+                "properties": {"object": {"type": "string"}},
+                "required": ["object"],
+            },
+        },
+    }
+]
+
+
+def _make_catalog_dataset(root: Path, repo_id: str, *, with_image: bool = False, with_extra: bool = False):
+    """Build a tiny local dataset used to check tool-catalog preservation."""
+    features = {"state": {"dtype": "float32", "shape": (1,), "names": None}}
+    if with_extra:
+        features["extra"] = {"dtype": "float32", "shape": (1,), "names": None}
+    if with_image:
+        features["observation.images.top"] = {
+            "dtype": "image",
+            "shape": (64, 64, 3),
+            "names": ["height", "width", "channels"],
+        }
+    dataset = LeRobotDataset.create(repo_id=repo_id, root=root, fps=10, use_videos=False, features=features)
+    for _episode in range(2):
+        for frame in range(2):
+            item = {"state": np.array([frame], dtype=np.float32), "task": "pick"}
+            if with_extra:
+                item["extra"] = np.array([1], dtype=np.float32)
+            if with_image:
+                item["observation.images.top"] = np.zeros((64, 64, 3), dtype=np.uint8)
+            dataset.add_frame(item)
+        dataset.save_episode()
+    dataset.finalize()
+    return dataset
+
+
+def _assert_catalog_preserved(source, edited, declared_tools):
+    expected_tools = declared_tools if declared_tools else DEFAULT_TOOLS
+    assert edited.meta.info.tools == declared_tools
+    assert load_info(edited.root).tools == declared_tools
+    assert edited.meta.tools == expected_tools
+    reopened = LeRobotDataset(edited.repo_id, root=edited.root)
+    assert reopened.meta.info.tools == declared_tools
+    assert reopened.meta.tools == expected_tools
+    assert source.meta.info.tools == declared_tools
+
+
+@pytest.mark.parametrize("declare_tools", [False, True])
+@pytest.mark.parametrize(
+    "operation",
+    ["split", "add", "delete", "remove", pytest.param("convert", marks=require_h264)],
+)
+def test_edits_preserve_declared_tool_catalog(tmp_path, declare_tools, operation):
+    """Edits that rebuild metadata keep a declared tool catalog and leave undeclared catalogs unset."""
+    declared_tools = _CUSTOM_TOOL_CATALOG if declare_tools else None
+    source = _make_catalog_dataset(
+        tmp_path / "source",
+        "local/tool-catalog",
+        with_image=operation == "convert",
+        with_extra=operation == "remove",
+    )
+    source.meta.tools = declared_tools
+    source_info = (source.root / "meta/info.json").read_bytes()
+
+    if operation == "split":
+        edited_datasets = list(
+            split_dataset(source, {"train": [0], "val": [1]}, output_dir=tmp_path / "splits").values()
+        )
+    elif operation == "add":
+        edited_datasets = [
+            add_features(
+                source,
+                {
+                    "reward": (
+                        np.arange(len(source), dtype=np.float32),
+                        {"dtype": "float32", "shape": (1,), "names": None},
+                    )
+                },
+                output_dir=tmp_path / "added",
+                repo_id="local/added",
+            )
+        ]
+    elif operation == "delete":
+        edited_datasets = [
+            delete_episodes(source, [1], output_dir=tmp_path / "deleted", repo_id="local/deleted")
+        ]
+    elif operation == "remove":
+        edited_datasets = [
+            remove_feature(source, "extra", output_dir=tmp_path / "removed", repo_id="local/removed")
+        ]
+    else:
+        edited_datasets = [
+            convert_image_to_video_dataset(
+                source,
+                output_dir=tmp_path / "video",
+                repo_id="local/video",
+                rgb_encoder=RGBEncoderConfig(vcodec="h264", pix_fmt="yuv420p", g=2, crf=30),
+                num_workers=1,
+            )
+        ]
+
+    for edited in edited_datasets:
+        _assert_catalog_preserved(source, edited, declared_tools)
+    assert (source.root / "meta/info.json").read_bytes() == source_info
