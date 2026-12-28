@@ -47,7 +47,7 @@ def _quat_to_axisangle(quat: np.ndarray) -> np.ndarray:
 
 
 def canonical_observation(obs: Mapping) -> dict[str, np.ndarray]:
-    """Map a LIBERO observation to LeRobot keys, rotating images by 180 degrees and building the 8-D state."""
+    """Map a LIBERO observation to LeRobot keys, flipping images vertically and building the 8-D state."""
     adapted = dict(obs)
     state = adapted.pop("robot_state", None)
     if state is not None:
@@ -317,7 +317,7 @@ class LiberoEnv(gym.Env):
         raw_obs = self._env.env._get_observations()
         pixels = self._format_raw_obs(raw_obs)["pixels"]
         image = next(iter(pixels.values()))
-        image = image[::-1, ::-1]  # flip both H and W for visualization
+        image = image[::-1, :, :]  # vertical flip: robosuite frames are OpenGL, origin at the bottom
         return image
 
     def _format_raw_obs(self, raw_obs: RobotObservation) -> RobotObservation:

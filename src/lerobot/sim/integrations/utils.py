@@ -32,7 +32,9 @@ def canonical_observation(
 ) -> dict[str, np.ndarray]:
     """Map a simulator observation to LeRobot keys; images must be HWC `uint8` with three channels.
 
-    With `flip_images`, images are rotated by 180 degrees, as LIBERO needs.
+    With `flip_images`, images are flipped vertically. Robosuite renders LIBERO
+    frames in the OpenGL convention (origin at the bottom); a vertical flip
+    restores the OpenCV orientation without mirroring the scene left-right.
     """
     result = {}
     pixels = obs.get("pixels")
@@ -47,7 +49,7 @@ def canonical_observation(
                     f"got {image.shape}, {image.dtype}"
                 )
             if flip_images:
-                image = image[::-1, ::-1]
+                image = image[::-1, :, :]
             result[key] = np.ascontiguousarray(image)
     for raw, canonical in (("agent_pos", OBS_STATE), ("environment_state", OBS_ENV_STATE)):
         if raw in obs:

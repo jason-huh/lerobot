@@ -97,8 +97,8 @@ class LiberoProcessorStep(ObservationProcessorStep):
         controller frame (6). The policy zero pads it to `max_state_dim`.
 
     **Image Processing:**
-    -   The LIBERO integration rotates every camera by 180 degrees. XVLA takes `image` that way and the
-        other cameras unrotated, so this step rotates them back.
+    -   The LIBERO integration flips every camera vertically. XVLA takes `image` that way and the
+        other cameras unflipped, so this step flips those cameras back.
     """
 
     def _process_observation(self, observation):
@@ -108,8 +108,8 @@ class LiberoProcessorStep(ObservationProcessorStep):
         processed_obs = observation.copy()
         for key in list(processed_obs.keys()):
             if key.startswith(f"{OBS_IMAGES}.") and key != f"{OBS_IMAGES}.image":
-                # Flip both H and W
-                processed_obs[key] = torch.flip(processed_obs[key], dims=[2, 3])
+                # Undo the LIBERO vertical flip. Height is dim 2 for a (B, C, H, W) tensor.
+                processed_obs[key] = torch.flip(processed_obs[key], dims=[2])
 
         state = processed_obs[OBS_STATE]  # (B, 8)
         if state.shape[-1] != 8:

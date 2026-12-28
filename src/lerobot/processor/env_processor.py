@@ -42,8 +42,10 @@ class LiberoProcessorStep(ObservationProcessorStep):
     -   Maps the concatenated state to `"observation.state"`.
 
     **Image Processing:**
-    -   Rotates images by 180 degrees by flipping both height and width dimensions.
-    -   This accounts for the HuggingFaceVLA/libero camera orientation convention.
+    -   Flips images vertically.
+    -   Robosuite returns LIBERO frames in the OpenGL convention (origin at the
+        bottom). A vertical flip restores the OpenCV orientation. Flipping width
+        as well would mirror the scene left-right.
     """
 
     def _process_observation(self, observation):
@@ -55,8 +57,8 @@ class LiberoProcessorStep(ObservationProcessorStep):
             if key.startswith(f"{OBS_IMAGES}."):
                 img = processed_obs[key]
 
-                # Flip both H and W
-                img = torch.flip(img, dims=[2, 3])
+                # Vertical flip only. Height is dim 2 for a (B, C, H, W) tensor.
+                img = torch.flip(img, dims=[2])
 
                 processed_obs[key] = img
         # Process robot_state into a flat state vector

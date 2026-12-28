@@ -726,8 +726,9 @@ def make_cosmos3_libero_pre_post_processors() -> tuple[
 ]:
     """
     Env processors of LIBERO for a Cosmos3 policy trained on the rot6d LIBERO dataset. The LIBERO integration
-    already gives the observation as the dataset holds it (images rotated by 180 degrees, the 8 value state), so
-    only the predicted action is decoded into the LIBERO command.
+    already returns the 8-value state and camera frames flipped vertically from the raw robosuite render, so
+    only the predicted action is decoded into the LIBERO command. Datasets recorded before that vertical flip
+    may still store frames that were also flipped horizontally.
     """
     return (
         PolicyProcessorPipeline[dict[str, Any], dict[str, Any]](steps=[]),

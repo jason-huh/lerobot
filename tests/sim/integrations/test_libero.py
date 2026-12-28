@@ -48,6 +48,27 @@ def test_libero_numpy_adapter_parity(monkeypatch):
     )
 
 
+def test_libero_canonical_image_is_vertical_flip_not_rotation(monkeypatch):
+    """Robosuite returns OpenGL frames (origin at the bottom). LIBERO must flip height only.
+
+    A 180-degree rotation also flips width, which mirrors the scene left-right.
+    """
+    canonical_observation = import_without_simulator("libero", monkeypatch).canonical_observation
+
+    image = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
+    native = {
+        "pixels": {"image": image},
+        "robot_state": {
+            "eef": {"pos": np.array([1, 2, 3], np.float32), "quat": np.array([0, 0, 0, 1], np.float32)},
+            "gripper": {"qpos": np.array([0.1, 0.2], np.float32)},
+        },
+    }
+
+    actual = canonical_observation(native)["observation.images.image"]
+    np.testing.assert_array_equal(actual, image[::-1, :, :])
+    assert not np.array_equal(actual, image[::-1, ::-1])
+
+
 def test_libero_declares_the_control_mode_it_runs(monkeypatch):
     relative = resolve_without_simulator(
         SimSettings(**LiberoEnvConfig(task="libero_spatial").sim_settings()), monkeypatch, "libero_spatial"

@@ -602,7 +602,7 @@ class LingBotVAPolicy(PreTrainedPolicy):
         # LeRobot images arrive as float in [0, 1], shape [B, C, H, W].
         img = img.to(self.config.device, torch.float32)
         if self.config.image_hflip:
-            img = torch.flip(img, dims=[-1])  # undo the env processor's horizontal flip
+            img = torch.flip(img, dims=[-1])  # optional left-right flip for mirrored checkpoints
         if size is None:
             size = (self.config.height, self.config.width)
         img = F.interpolate(img, size=size, mode="bilinear", align_corners=False)

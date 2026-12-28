@@ -200,7 +200,7 @@ def test_xvla_libero_processors_build_its_input():
     )
 
     assert torch.equal(out[f"{OBS_IMAGES}.image"], rotated)
-    assert torch.equal(out[f"{OBS_IMAGES}.image2"], torch.flip(rotated, dims=[2, 3]))
+    assert torch.equal(out[f"{OBS_IMAGES}.image2"], torch.flip(rotated, dims=[2]))
     # A quarter turn about z in the frame of the quaternion is the identity in the controller frame.
     torch.testing.assert_close(out[OBS_STATE], torch.tensor([[0.1, 0.2, 0.3, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]]))
     with pytest.raises(ValueError, match="8 wide"):

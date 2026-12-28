@@ -67,7 +67,8 @@ class LingBotVAConfig(PreTrainedConfig):
     obs_cam_keys: list[str] = field(
         default_factory=lambda: ["observation.images.image", "observation.images.image2"]
     )
-    # Undo the LIBERO env processor's extra horizontal flip to match the model's training orientation.
+    # Optional horizontal flip. LIBERO observations are flipped vertically only, so this stays off
+    # unless a checkpoint was trained on left-right mirrored frames.
     image_hflip: bool = False
     # Camera latent layout: "width_concat" (cameras concatenated on width; LIBERO) or
     # "robotwin_tshape" (full-res head + half-res wrists in a "T"; RoboTwin).
