@@ -24,9 +24,13 @@ behavior change that would silently affect released checkpoints.
 
 import math
 
+import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F  # noqa: N812
+from PIL import Image
 
+from lerobot.configs.types import FeatureType, PolicyFeature
 from lerobot.policies.common.vla_utils import (
     create_sinusoidal_pos_embedding,
     make_att_2d_masks,
@@ -35,6 +39,9 @@ from lerobot.policies.common.vla_utils import (
     resize_with_pad,
     resize_with_pad_torch,
 )
+from lerobot.policies.pi0.configuration_pi0 import PI0Config
+from lerobot.policies.pi0_fast.configuration_pi0_fast import PI0FastConfig
+from lerobot.policies.pi05.configuration_pi05 import PI05Config
 from lerobot.utils.constants import OPENPI_ATTENTION_MASK_VALUE
 
 
@@ -155,6 +162,159 @@ def test_resize_with_pad_torch_uint8_roundtrip():
     assert out.dtype == torch.uint8 and out.shape == (1, 3, 40, 40)
     with pytest.raises(ValueError, match="Unsupported image dtype"):
         resize_with_pad_torch(torch.rand(1, 3, 8, 8, dtype=torch.float64), 16, 16)
+
+
+def _high_frequency_rgb(height: int, width: int) -> np.ndarray:
+    """Deterministic RGB frame with edges that expose non-antialiased downscaling."""
+    yy, xx = np.mgrid[0:height, 0:width]
+    img = np.zeros((height, width, 3), dtype=np.uint8)
+    img[..., 0] = ((xx * 13 + yy * 7) % 256).astype(np.uint8)
+    img[..., 1] = ((xx // 8 + yy // 8) % 2 * 255).astype(np.uint8)
+    img[..., 2] = np.where((xx - width // 2) ** 2 + (yy - height // 2) ** 2 < 40**2, 255, 32)
+    return img
+
+
+def _pil_resize_with_pad(img: np.ndarray, height: int, width: int) -> np.ndarray:
+    """OpenPI / PIL bilinear resize-with-pad on uint8 frames, returned as float32 in [0, 1]."""
+    cur_height, cur_width = img.shape[:2]
+    ratio = max(cur_width / width, cur_height / height)
+    resized_height = int(cur_height / ratio)
+    resized_width = int(cur_width / ratio)
+    top = (height - resized_height) // 2
+    left = (width - resized_width) // 2
+    canvas = Image.new("RGB", (width, height), 0)
+    canvas.paste(
+        Image.fromarray(img).resize((resized_width, resized_height), resample=Image.BILINEAR),
+        (left, top),
+    )
+    return np.asarray(canvas).astype(np.float32) / 255.0
+
+
+def _content_area(src_hw: tuple[int, int], dst_hw: tuple[int, int]) -> tuple[slice, slice]:
+    src_h, src_w = src_hw
+    dst_h, dst_w = dst_hw
+    ratio = max(src_w / dst_w, src_h / dst_h)
+    resized_h = int(src_h / ratio)
+    resized_w = int(src_w / ratio)
+    top = (dst_h - resized_h) // 2
+    left = (dst_w - resized_w) // 2
+    return slice(top, top + resized_h), slice(left, left + resized_w)
+
+
+@pytest.mark.parametrize("channels_last", [True, False])
+@pytest.mark.parametrize("src_hw", [(480, 640), (256, 256)])
+def test_resize_with_pad_torch_antialias_matches_pil_downscale(channels_last, src_hw):
+    img = _high_frequency_rgb(*src_hw)
+    pil = _pil_resize_with_pad(img, 224, 224)
+    tensor = torch.from_numpy(img.copy()).float() / 255.0
+    if not channels_last:
+        tensor = tensor.permute(2, 0, 1)
+    out = resize_with_pad_torch(tensor.unsqueeze(0), 224, 224, antialias=True)[0]
+    if not channels_last:
+        out = out.permute(1, 2, 0)
+    area = _content_area(src_hw, (224, 224))
+    delta = np.abs(out.numpy() - pil)[area]
+    # Torch antialiased bilinear is not bit-identical to PIL, but stays within ~1 uint8 step.
+    assert delta.max() <= 2.0 / 255.0
+    assert delta.mean() <= 1.0 / 255.0
+
+
+def test_resize_with_pad_torch_default_skips_antialias_and_differs_from_pil():
+    img = _high_frequency_rgb(480, 640)
+    pil = _pil_resize_with_pad(img, 224, 224)
+    tensor = torch.from_numpy(img.copy()).float()[None] / 255.0
+    historical = resize_with_pad_torch(tensor, 224, 224)
+    explicit_off = resize_with_pad_torch(tensor, 224, 224, antialias=False)
+    assert torch.equal(historical, explicit_off)
+
+    ratio = max(640 / 224, 480 / 224)
+    resized_h, resized_w = int(480 / ratio), int(640 / ratio)
+    resized = F.interpolate(
+        tensor.permute(0, 3, 1, 2),
+        size=(resized_h, resized_w),
+        mode="bilinear",
+        align_corners=False,
+    )
+    pad_h0, remainder_h = divmod(224 - resized_h, 2)
+    pad_w0, remainder_w = divmod(224 - resized_w, 2)
+    expected = F.pad(
+        resized.clamp(0.0, 1.0),
+        (pad_w0, pad_w0 + remainder_w, pad_h0, pad_h0 + remainder_h),
+    ).permute(0, 2, 3, 1)
+    assert torch.equal(historical, expected)
+
+    area = _content_area((480, 640), (224, 224))
+    delta = np.abs(historical[0].numpy() - pil)[area]
+    # Without antialias, 640x480 -> 224 downscaling diverges from OpenPI's PIL resize.
+    assert delta.max() > 0.2
+
+
+def test_resize_with_pad_torch_antialias_ignored_for_nearest():
+    img = torch.rand(1, 12, 20, 3)
+    out = resize_with_pad_torch(img, 8, 8, mode="nearest", antialias=True)
+    expected = resize_with_pad_torch(img, 8, 8, mode="nearest", antialias=False)
+    assert torch.equal(out, expected)
+
+
+def test_pi0_family_resize_antialias_defaults_off():
+    assert PI0Config().resize_antialias is False
+    assert PI05Config().resize_antialias is False
+    assert PI0FastConfig().resize_antialias is False
+
+
+class _PreprocessAdapter(torch.nn.Module):
+    """Expose policy image preprocessing without loading VLA weights."""
+
+    def __init__(self, preprocess, config):
+        super().__init__()
+        self.config = config
+        self._device_anchor = torch.nn.Parameter(torch.empty(()), requires_grad=False)
+        self._preprocess = preprocess
+
+    def preprocess(self, batch):
+        return self._preprocess(self, batch)
+
+
+def _policy_preprocess(policy_name: str):
+    pytest.importorskip("transformers")
+    if policy_name == "pi0":
+        from lerobot.policies.pi0.modeling_pi0 import PI0Policy
+
+        return PI0Policy._preprocess_images
+    if policy_name == "pi05":
+        from lerobot.policies.pi05.modeling_pi05 import PI05Policy
+
+        return PI05Policy._preprocess_images
+    from lerobot.policies.pi0_fast.modeling_pi0_fast import PI0FastPolicy
+
+    return PI0FastPolicy._preprocess_images
+
+
+@pytest.mark.parametrize(
+    ("policy_name", "config_cls"),
+    [("pi0", PI0Config), ("pi05", PI05Config), ("pi0_fast", PI0FastConfig)],
+)
+def test_pi0_family_preprocess_images_honors_resize_antialias(policy_name, config_cls):
+    preprocess = _policy_preprocess(policy_name)
+    img = _high_frequency_rgb(480, 640)
+    batch = {"observation.images.cam": torch.from_numpy(img.copy()).float().permute(2, 0, 1)[None] / 255.0}
+    area = _content_area((480, 640), (224, 224))
+    pil = _pil_resize_with_pad(img, 224, 224)
+    visual = PolicyFeature(type=FeatureType.VISUAL, shape=(3, 480, 640))
+
+    def run(antialias: bool) -> np.ndarray:
+        config = config_cls(device="cpu", resize_antialias=antialias)
+        config.input_features = {"observation.images.cam": visual}
+        images, _ = _PreprocessAdapter(preprocess, config).preprocess(batch)
+        return images[0][0].permute(1, 2, 0).numpy() * 0.5 + 0.5
+
+    off = run(False)
+    on = run(True)
+    delta_off = np.abs(off - pil)[area]
+    delta_on = np.abs(on - pil)[area]
+    assert delta_off.max() > 0.2
+    assert delta_on.max() <= 2.0 / 255.0
+    assert not np.array_equal(off, on)
 
 
 def test_resize_with_pad_top_left():
