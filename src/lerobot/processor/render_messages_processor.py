@@ -162,19 +162,27 @@ class RenderTrainingMessagesStep(ProcessorStep):
         keep_indices: list[int] = []
 
         for i in range(batch_size):
-            rendered = _render_sample(
-                recipe=self.recipe,
-                persistent=persistent_batch[i] if i < len(persistent_batch) else [],
-                events=events_batch[i] if i < len(events_batch) else [],
-                t=_batch_value(timestamp, i),
-                sample_idx=int(_batch_value(complementary_data.get("index", 0), i)),
-                default_task=_batch_value(complementary_data.get("task"), i),
-                dataset_ctx=self.dataset_ctx,
-            )
-            if rendered is None:
-                rendered = _fallback_low_level_render(_batch_value(complementary_data.get("task"), i))
+            persistent = persistent_batch[i] if i < len(persistent_batch) else []
+            events = events_batch[i] if i < len(events_batch) else []
+            task = _batch_value(complementary_data.get("task"), i)
+            # Collation wraps empty language lists as [[]]. Match the single-frame
+            # graceful-absence path instead of rendering the recipe on those rows.
+            if not persistent and not events:
+                rendered = _fallback_low_level_render(task)
+            else:
+                rendered = _render_sample(
+                    recipe=self.recipe,
+                    persistent=persistent,
+                    events=events,
+                    t=_batch_value(timestamp, i),
+                    sample_idx=int(_batch_value(complementary_data.get("index", 0), i)),
+                    default_task=task,
+                    dataset_ctx=self.dataset_ctx,
+                )
                 if rendered is None:
-                    continue
+                    rendered = _fallback_low_level_render(task)
+            if rendered is None:
+                continue
             keep_indices.append(i)
             messages.append(rendered[MESSAGES_RENDERED])
             message_streams.append(rendered["message_streams"])

@@ -9,12 +9,13 @@ import torch  # noqa: E402
 
 from lerobot.datasets.recipe import MessageTurn, TrainingRecipe  # noqa: E402
 from lerobot.lerobot_types import TransitionKey  # noqa: E402
-from lerobot.processor.converters import create_transition  # noqa: E402
+from lerobot.processor.converters import batch_to_transition, create_transition  # noqa: E402
 from lerobot.processor.render_messages_processor import (  # noqa: E402
     RenderTrainingMessagesStep,
     _fallback_low_level_render,
     _select_batch_indices,
 )
+from lerobot.utils.collate import lerobot_collate_fn  # noqa: E402
 
 pytestmark = pytest.mark.dataset
 
@@ -422,3 +423,100 @@ def test_batched_training_render_uses_rephrasings_per_sample_and_the_task_otherw
         "clear the table",
         "open the drawer",
     ]
+
+
+def _two_turn_recipe() -> TrainingRecipe:
+    return TrainingRecipe(
+        messages=[
+            MessageTurn(role="user", content="${task}", stream="high_level"),
+            MessageTurn(role="assistant", content="${subtask}", stream="low_level", target=True),
+        ]
+    )
+
+
+def _empty_language_frame(task: str = "Count blue circles", index: int = 0) -> dict:
+    return {
+        "task": task,
+        "index": index,
+        "timestamp": 0.0,
+        "language_persistent": [],
+        "language_events": [],
+    }
+
+
+def _annotated_language_frame(task: str = "pick the cube", index: int = 1) -> dict:
+    return {
+        "task": task,
+        "index": index,
+        "timestamp": 0.0,
+        "language_persistent": [
+            {
+                "role": "assistant",
+                "content": "reach carefully",
+                "style": "subtask",
+                "timestamp": 0.0,
+            }
+        ],
+        "language_events": [],
+    }
+
+
+def test_collated_empty_language_columns_match_single_frame_task_fallback():
+    """Collation wraps empty language lists as [[]]; the batch path must still
+    use the documented low-level task fallback instead of rendering an empty
+    assistant target."""
+    step = RenderTrainingMessagesStep(_two_turn_recipe())
+    frame = _empty_language_frame()
+
+    single = step(batch_to_transition(frame))[TransitionKey.COMPLEMENTARY_DATA]
+    batch = step(batch_to_transition(lerobot_collate_fn([frame])))[TransitionKey.COMPLEMENTARY_DATA]
+
+    assert single["messages_rendered"] == [{"role": "user", "content": "Count blue circles"}]
+    assert single["message_streams"] == ["low_level"]
+    assert single["target_message_indices"] == []
+    assert batch["messages_rendered"] == [single["messages_rendered"]]
+    assert batch["message_streams"] == [single["message_streams"]]
+    assert batch["target_message_indices"] == [single["target_message_indices"]]
+
+
+def test_collated_annotated_frame_keeps_recipe_render():
+    step = RenderTrainingMessagesStep(_two_turn_recipe())
+    frame = _annotated_language_frame()
+
+    single = step(batch_to_transition(frame))[TransitionKey.COMPLEMENTARY_DATA]
+    batch = step(batch_to_transition(lerobot_collate_fn([frame])))[TransitionKey.COMPLEMENTARY_DATA]
+
+    expected_messages = [
+        {"role": "user", "content": "pick the cube"},
+        {"role": "assistant", "content": "reach carefully"},
+    ]
+    assert single["messages_rendered"] == expected_messages
+    assert single["message_streams"] == ["high_level", "low_level"]
+    assert single["target_message_indices"] == [1]
+    assert batch["messages_rendered"] == [expected_messages]
+    assert batch["message_streams"] == [["high_level", "low_level"]]
+    assert batch["target_message_indices"] == [[1]]
+
+
+@pytest.mark.parametrize("order", ["annotated_first", "empty_first"])
+def test_mixed_collated_batch_falls_back_only_for_empty_language_rows(order: str):
+    step = RenderTrainingMessagesStep(_two_turn_recipe())
+    annotated = _annotated_language_frame()
+    empty = _empty_language_frame()
+    frames = [annotated, empty] if order == "annotated_first" else [empty, annotated]
+
+    data = step(batch_to_transition(lerobot_collate_fn(frames)))[TransitionKey.COMPLEMENTARY_DATA]
+
+    annotated_messages = [
+        {"role": "user", "content": "pick the cube"},
+        {"role": "assistant", "content": "reach carefully"},
+    ]
+    empty_messages = [{"role": "user", "content": "Count blue circles"}]
+    if order == "annotated_first":
+        assert data["messages_rendered"] == [annotated_messages, empty_messages]
+        assert data["message_streams"] == [["high_level", "low_level"], ["low_level"]]
+        assert data["target_message_indices"] == [[1], []]
+    else:
+        assert data["messages_rendered"] == [empty_messages, annotated_messages]
+        assert data["message_streams"] == [["low_level"], ["high_level", "low_level"]]
+        assert data["target_message_indices"] == [[], [1]]
